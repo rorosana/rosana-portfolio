@@ -1,6 +1,7 @@
-import { Canvas, useFrame, useThree } from '@react-three/fiber'
+import { Canvas, useFrame, useLoader, useThree } from '@react-three/fiber'
 import {
   Component,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -21,7 +22,7 @@ import {
   Vector3,
 } from 'three'
 import type { Group, PerspectiveCamera } from 'three'
-import { createBrainGeometry } from './geometry'
+import { CortexLoader, cortexUrl, readCortex } from './geometry'
 import styles from './BrainScene.module.css'
 
 const reducedMotionQuery = '(prefers-reduced-motion: reduce)'
@@ -69,22 +70,38 @@ type BrainModelProps = {
 function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
   const group = useRef<Group>(null)
   const { camera, size, invalidate } = useThree()
+  const data = useLoader(CortexLoader, cortexUrl)
   const mesh = useMemo(() => {
-    const { positions, edges } = createBrainGeometry()
+    const { positions, faces, edges } = readCortex(data)
     const animated = positions.slice()
     const vertices = new BufferAttribute(animated, 3).setUsage(DynamicDrawUsage)
+    const surface = new BufferGeometry()
+      .setAttribute('position', vertices)
+      .setIndex(new BufferAttribute(faces, 1))
+    surface.computeVertexNormals()
+    // Soft directional shading on the network makes the cortical relief readable.
+    const normals = surface.getAttribute('normal')
+    const colors = new Float32Array(animated.length)
+    for (let i = 0; i < normals.count; i++) {
+      const light = normals.getX(i) * 0.62 + normals.getY(i) * 0.75 + normals.getZ(i) * 0.23
+      const brightness = 0.055 + 0.945 * MathUtils.smoothstep(light, -0.25, 1)
+      colors.fill(brightness, i * 3, i * 3 + 3)
+    }
+    const color = new BufferAttribute(colors, 3)
 
     return {
       rest: positions,
       animated,
       vertices,
-      dots: new BufferGeometry().setAttribute('position', vertices),
+      surface,
+      dots: new BufferGeometry().setAttribute('position', vertices).setAttribute('color', color),
       connections: new BufferGeometry()
         .setAttribute('position', vertices)
+        .setAttribute('color', color)
         .setIndex(new BufferAttribute(edges, 1)),
       pointTexture: createPointTexture(),
     }
-  }, [])
+  }, [data])
   const motion = useMemo(() => ({
     time: 0,
     raycaster: new Raycaster(),
@@ -98,6 +115,7 @@ function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
   useEffect(() => () => {
     mesh.dots.dispose()
     mesh.connections.dispose()
+    mesh.surface.dispose()
     mesh.pointTexture.dispose()
   }, [mesh])
 
@@ -105,7 +123,7 @@ function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
     if (size.height === 0) return
 
     const perspective = camera as PerspectiveCamera
-    perspective.zoom = Math.min(1.43, (size.width / size.height) * 1.28)
+    perspective.zoom = Math.min(1.22, (size.width / size.height) * 1.06)
     perspective.updateProjectionMatrix()
     invalidate()
   }, [camera, size.height, size.width, invalidate])
@@ -129,26 +147,36 @@ function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
     const time = motion.time
     const { active, position } = pointer.current
     const brain = group.current
+    const { center, inverseWorld, probe, raycaster, target } = motion
+    let nearCortex = false
+    if (active) {
+      raycaster.setFromCamera(position, camera)
+      const { origin, direction } = raycaster.ray
+      // Test a stationary envelope so turning the brain cannot cancel its own hover.
+      if (direction.x < 0) {
+        raycaster.ray.at(-origin.x / direction.x, probe)
+        nearCortex = (probe.y / 1.48) ** 2 + (probe.z / 1.98) ** 2 < 1
+      }
+    }
+
     brain.rotation.y = MathUtils.damp(
       brain.rotation.y,
-      Math.sin(time * 0.49) * 0.095 + (active ? position.x * 0.33 : 0),
+      nearCortex ? 0.69 + MathUtils.clamp(position.x, -1, 1) * 0.16 : 0,
       4,
       dt,
     )
-    brain.rotation.x = MathUtils.damp(
-      brain.rotation.x,
-      Math.sin(time * 0.37) * 0.035 - (active ? position.y * 0.21 : 0),
+    brain.rotation.z = MathUtils.damp(
+      brain.rotation.z,
+      nearCortex ? -0.30 - MathUtils.clamp(position.y, -1, 1) * 0.10 : 0,
       4,
       dt,
     )
 
     const { rest, animated, vertices } = mesh
-    const { center, inverseWorld, probe, raycaster, target } = motion
     let hitStrength = 0
 
     if (active) {
       brain.updateWorldMatrix(true, false)
-      raycaster.setFromCamera(position, camera)
       const ray = raycaster.ray.applyMatrix4(inverseWorld.copy(brain.matrixWorld).invert())
       let closestScore = Number.POSITIVE_INFINITY
 
@@ -198,13 +226,18 @@ function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
 
   return (
     <group ref={group}>
+      {/* Write only depth so the front cortex hides the network behind it. */}
+      <mesh geometry={mesh.surface} frustumCulled={false}>
+        <meshBasicMaterial colorWrite={false} polygonOffset polygonOffsetFactor={1} polygonOffsetUnits={2} />
+      </mesh>
       {/* Both draw calls share the animated vertices. The index connects neighbors. */}
       <lineSegments frustumCulled={false} renderOrder={1}>
         <primitive object={mesh.connections} attach="geometry" />
         <lineBasicMaterial
           color="#ede2cf"
+          vertexColors
           transparent
-          opacity={0.25}
+          opacity={0.23}
           depthWrite={false}
           toneMapped={false}
         />
@@ -213,7 +246,8 @@ function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
         <primitive object={mesh.dots} attach="geometry" />
         <pointsMaterial
           color="#fff4e3"
-          size={0.051}
+          vertexColors
+          size={0.044}
           alphaMap={mesh.pointTexture}
           alphaTest={0.1}
           transparent
@@ -275,13 +309,15 @@ export default function BrainScene() {
       <SceneBoundary>
         <div className={styles.canvas} role="img" aria-label="Point-and-line sculpture of two cerebral hemispheres">
           <Canvas
-            camera={{ position: [3.0, 5.6, 5.7], fov: 36, near: 0.1, far: 20 }}
+            camera={{ position: [7.6, 0, 0], fov: 36, near: 0.1, far: 20 }}
             dpr={[1, 1.75]}
             frameloop={reducedMotion ? 'demand' : 'always'}
             fallback={<p className={styles.fallback}>The 3D preview is unavailable in this browser.</p>}
           >
             <fog attach="fog" args={['#09090b', 6.4, 10.1]} />
-            <BrainModel pointer={pointer} reducedMotion={reducedMotion} />
+            <Suspense fallback={null}>
+              <BrainModel pointer={pointer} reducedMotion={reducedMotion} />
+            </Suspense>
           </Canvas>
         </div>
       </SceneBoundary>

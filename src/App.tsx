@@ -9,6 +9,10 @@ export default function App() {
         <p className={styles.role}>Android developer · Kotlin</p>
       </header>
       <BrainScene />
+      <footer className={styles.credit}>
+        Cortex adapted from <a href="https://brainder.org/research/brain-for-blender/">Brain for Blender</a> by Anderson Winkler
+        {' · '}<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>
+      </footer>
     </main>
   )
 }

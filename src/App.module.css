@@ -1,6 +1,6 @@
 .main {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   min-height: 100svh;
 }
 
@@ -21,4 +21,14 @@
   margin-block: 0.4rem 0;
   color: #bdb8ae;
   font-size: 0.875rem;
+}
+
+.credit {
+  padding: 0.75rem clamp(1.5rem, 4vw, 3.5rem);
+  color: #bdb8ae;
+  font-size: 0.75rem;
+}
+
+.credit a {
+  color: inherit;
 }

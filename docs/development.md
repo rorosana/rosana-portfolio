@@ -52,4 +52,4 @@ npm.cmd run preview
 - Mueve el puntero sobre distintas zonas. Los puntos y sus conexiones se desplazan juntos cerca del puntero, y el cerebro gira ligeramente. Al salir de la escena, observa cómo recupera su postura.
 - Prueba con una ventana estrecha y activa «Reducir movimiento» en el sistema para comprobar el encuadre y la vista estática.
 
-La geometría se genera en `src/brain/geometry.ts` y la escena de React Three Fiber se monta en `src/brain/BrainScene.tsx`. Los puntos y las líneas usan los mismos datos de posición durante la deformación. Consulta el [brief del proyecto](project-brief.md) para ver el alcance.
+La geometría se carga en `src/brain/geometry.ts` y la escena de React Three Fiber se monta en `src/brain/BrainScene.tsx`. Los puntos y las líneas usan los mismos datos de posición durante la deformación. Consulta la [procedencia y licencia de la corteza](cortex-asset.md) y el [brief del proyecto](project-brief.md).
