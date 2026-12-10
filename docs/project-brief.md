@@ -17,8 +17,8 @@ La navegación por las secciones también debe funcionar con teclado y en pantal
 ## Fases
 
 1. **Preparación.** Montar la base técnica y una página mínima para verificar el arranque, la comprobación de tipos y la compilación.
-2. **Primer prototipo 3D.** Validar la silueta en volumen, la lectura de los pliegues, el aspecto de puntos y líneas en movimiento, la rotación y la deformación local con recuperación suave. Probar el acceso a contenido HTML desde las regiones y la vuelta a la escena.
-3. **Secuencia de entrada.** Añadir la explosión de partículas, su formación como cerebro en vista cenital y el giro final hacia una vista de perfil.
+2. **Primer prototipo 3D.** Validar la silueta en volumen, la lectura de los pliegues, el aspecto de puntos y líneas en movimiento, la rotación y la deformación local con recuperación suave. Comprobar la adaptación a pantallas pequeñas y a la preferencia de movimiento reducido.
+3. **Regiones y secuencia de entrada.** Incorporar el color de las regiones, el acceso a contenido HTML y la vuelta a la escena. Añadir la explosión de partículas, su formación como cerebro en vista cenital y el giro final hacia una vista de perfil.
 
 ## Base técnica
 
