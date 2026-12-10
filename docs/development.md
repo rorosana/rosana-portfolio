@@ -19,7 +19,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-Abre la dirección que muestra Vite en la terminal, normalmente `http://localhost:5173`. La página presenta a Rosana como desarrolladora Android/Kotlin. Los cambios en el código se reflejan al guardar.
+Abre la dirección que muestra Vite en la terminal, normalmente `http://localhost:5173`. Los cambios en el código se reflejan al guardar.
 
 `npm.cmd` ejecuta npm en PowerShell. En otras shells puedes usar `npm`.
 
@@ -47,4 +47,9 @@ npm.cmd run preview
 
 `index.html` es el punto de entrada de Vite. Carga `src/main.tsx`, que monta el componente React `App`. TypeScript comprueba el código antes de compilar y el módulo `App.module.css` limita los estilos del componente a sus clases. `package-lock.json` fija las versiones exactas que instala `npm ci`.
 
-Las dependencias de la escena y sus transiciones se incorporarán con el prototipo. Consulta el [brief del proyecto](project-brief.md) para ver el alcance.
+## Probar el cerebro
+
+- Mueve el puntero sobre distintas zonas. Los puntos y sus conexiones se desplazan juntos cerca del puntero, y el cerebro gira ligeramente. Al salir de la escena, observa cómo recupera su postura.
+- Prueba con una ventana estrecha y activa «Reducir movimiento» en el sistema para comprobar el encuadre y la vista estática.
+
+La geometría se genera en `src/brain/geometry.ts` y la escena de React Three Fiber se monta en `src/brain/BrainScene.tsx`. Los puntos y las líneas usan los mismos datos de posición durante la deformación. Consulta el [brief del proyecto](project-brief.md) para ver el alcance.
