@@ -1,0 +1,19 @@
+.main {
+  width: min(100% - 3rem, 64rem);
+  margin-inline: auto;
+  padding-block: clamp(5rem, 22vh, 14rem);
+}
+
+.name {
+  margin: 0;
+  font-size: clamp(3.5rem, 11vw, 8rem);
+  font-weight: 600;
+  letter-spacing: -0.07em;
+  line-height: 1;
+}
+
+.role {
+  margin-block: 1rem 0;
+  color: #bdb8ae;
+  font-size: clamp(1rem, 2vw, 1.25rem);
+}
