@@ -12,21 +12,23 @@ import type { PointerEvent, ReactNode, RefObject } from 'react'
 import {
   BufferAttribute,
   BufferGeometry,
-  DataTexture,
   DynamicDrawUsage,
-  LinearFilter,
   MathUtils,
   Matrix4,
   Raycaster,
   Vector2,
   Vector3,
+  Vector4,
 } from 'three'
-import type { Group, PerspectiveCamera } from 'three'
+import type { Group, PerspectiveCamera, ShaderMaterial } from 'three'
 import { CortexLoader, cortexUrl, readCortex } from './geometry'
+import { computeFolds } from './folds'
+import { networkFragment, networkVertex } from './network'
+import { createPyramids } from './pyramids'
 import styles from './BrainScene.module.css'
 
 const reducedMotionQuery = '(prefers-reduced-motion: reduce)'
-const influenceRadius = 0.71
+const nodeDefines = { NODE: 1 }
 
 function subscribeToMotionPreference(onChange: () => void) {
   const media = window.matchMedia(reducedMotionQuery)
@@ -36,25 +38,6 @@ function subscribeToMotionPreference(onChange: () => void) {
 
 function getReducedMotion() {
   return window.matchMedia(reducedMotionQuery).matches
-}
-
-function createPointTexture() {
-  const size = 24
-  const pixels = new Uint8Array(size * size * 4)
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const radius = Math.hypot((2 * x + 1) / size - 1, (2 * y + 1) / size - 1)
-      const value = Math.round(255 * (1 - MathUtils.smoothstep(radius, 0.46, 0.97)))
-      pixels.set([value, value, value, 255], (y * size + x) * 4)
-    }
-  }
-
-  const texture = new DataTexture(pixels, size, size)
-  texture.magFilter = LinearFilter
-  texture.minFilter = LinearFilter
-  texture.needsUpdate = true
-  return texture
 }
 
 type PointerState = {
@@ -69,6 +52,7 @@ type BrainModelProps = {
 
 function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
   const group = useRef<Group>(null)
+  const pointsMaterial = useRef<ShaderMaterial>(null)
   const { camera, size, invalidate } = useThree()
   const data = useLoader(CortexLoader, cortexUrl)
   const mesh = useMemo(() => {
@@ -81,25 +65,52 @@ function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
     surface.computeVertexNormals()
     // Soft directional shading on the network makes the cortical relief readable.
     const normals = surface.getAttribute('normal')
-    const colors = new Float32Array(animated.length)
+    const folds = new BufferAttribute(computeFolds(positions, faces, normals), 1)
+    const shade = new BufferAttribute(new Float32Array(normals.count), 1)
     for (let i = 0; i < normals.count; i++) {
       const light = normals.getX(i) * 0.62 + normals.getY(i) * 0.75 + normals.getZ(i) * 0.23
-      const brightness = 0.055 + 0.945 * MathUtils.smoothstep(light, -0.25, 1)
-      colors.fill(brightness, i * 3, i * 3 + 3)
+      shade.setX(i, 0.055 + 0.945 * MathUtils.smoothstep(light, -0.25, 1))
     }
-    const color = new BufferAttribute(colors, 3)
+
+    // Keep short paths on the same bank and thin out the regular triangles.
+    let used = 0
+    const n = new Vector3()
+    const neighbor = new Vector3()
+    for (let i = 0; i < edges.length; i += 2) {
+      const a = edges[i]
+      const b = edges[i + 1]
+      const alignment = n.fromBufferAttribute(normals, a).dot(neighbor.fromBufferAttribute(normals, b))
+      if (alignment < 0.6 || Math.max(folds.getX(a), folds.getX(b)) > 0.76) continue
+      const sample = (Math.imul(a, 374761393) ^ Math.imul(b, 668265263)) >>> 0
+      if (sample / 2 ** 32 > 0.48 + 0.25 * alignment) continue
+      edges[used++] = a
+      edges[used++] = b
+    }
+
+    function networkGeometry() {
+      return new BufferGeometry()
+        .setAttribute('position', vertices)
+        .setAttribute('normal', normals)
+        .setAttribute('fold', folds)
+        .setAttribute('shade', shade)
+    }
+
+    const twinkle = new BufferAttribute(new Float32Array(vertices.count * 4), 4)
+    for (let i = 0; i < vertices.count; i++) {
+      const period = 2 + Math.random() * 3
+      const intensity = Math.random() < 0.055 ? 0.9 + Math.random() * 0.1 : Math.random() * 0.04
+      const paletteIndex = Math.imul(i, 2654435761) >>> 30
+      twinkle.setXYZW(i, Math.random() * Math.PI * 2, Math.PI * 2 / period, intensity, paletteIndex)
+    }
 
     return {
       rest: positions,
       animated,
       vertices,
+      pyramids: createPyramids(vertices, faces, folds),
       surface,
-      dots: new BufferGeometry().setAttribute('position', vertices).setAttribute('color', color),
-      connections: new BufferGeometry()
-        .setAttribute('position', vertices)
-        .setAttribute('color', color)
-        .setIndex(new BufferAttribute(edges, 1)),
-      pointTexture: createPointTexture(),
+      dots: networkGeometry().setAttribute('twinkle', twinkle),
+      connections: networkGeometry().setIndex(new BufferAttribute(edges.subarray(0, used), 1)),
     }
   }, [data])
   const motion = useMemo(() => ({
@@ -109,14 +120,24 @@ function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
     probe: new Vector3(),
     target: new Vector3(),
     center: new Vector3(),
-    strength: 0,
+    hover: new Vector4(0, 0, 0, 0),
+    lastPointer: new Vector2(),
+    tracking: false,
+
   }), [])
 
+  const viewport = useThree(state => state.viewport)
+  const uniforms = useMemo(() => ({
+    hover: { value: motion.hover },
+    viewportHeight: { value: size.height * viewport.dpr },
+  }), [motion, size.height, viewport.dpr])
+  const pointUniforms = useMemo(() => ({ ...uniforms, seconds: { value: 0 } }), [uniforms])
+
   useEffect(() => () => {
+    mesh.pyramids.dispose()
     mesh.dots.dispose()
     mesh.connections.dispose()
     mesh.surface.dispose()
-    mesh.pointTexture.dispose()
   }, [mesh])
 
   useLayoutEffect(() => {
@@ -133,7 +154,9 @@ function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
       group.current?.rotation.set(0, 0, 0)
       mesh.animated.set(mesh.rest)
       mesh.vertices.needsUpdate = true
-      motion.strength = 0
+      motion.hover.w = 0
+      motion.tracking = false
+      mesh.pyramids.reset()
     }
 
     invalidate()
@@ -144,7 +167,8 @@ function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
 
     const dt = Math.min(delta, 0.05)
     motion.time += dt
-    const time = motion.time
+    if (pointsMaterial.current) pointsMaterial.current.uniforms.seconds.value = motion.time
+    const time = motion.time * 0.05
     const { active, position } = pointer.current
     const brain = group.current
     const { center, inverseWorld, probe, raycaster, target } = motion
@@ -178,84 +202,67 @@ function BrainModel({ pointer, reducedMotion }: BrainModelProps) {
     if (active) {
       brain.updateWorldMatrix(true, false)
       const ray = raycaster.ray.applyMatrix4(inverseWorld.copy(brain.matrixWorld).invert())
-      let closestScore = Number.POSITIVE_INFINITY
-
-      // Depth breaks ties so deformation follows the visible side of the brain.
-      for (let index = 0; index < rest.length; index += 3) {
-        probe.fromArray(rest, index)
-        const distance = ray.distanceSqToPoint(probe)
-        if (distance > 0.44 ** 2) continue
-
-        const score = distance + 0.032 * probe.distanceTo(ray.origin)
-        if (score < closestScore) {
-          closestScore = score
-          target.copy(probe)
-          hitStrength = 1 - MathUtils.smoothstep(Math.sqrt(distance), 0.08, 0.44)
-        }
-      }
-
+      hitStrength = mesh.pyramids.locate(ray, target)
       if (hitStrength > 0) {
-        if (motion.strength < 0.02) center.copy(target)
-        center.lerp(target, 1 - Math.exp(-12 * dt))
+        if (motion.hover.w < 0.02) center.copy(target)
+        center.lerp(target, 1 - Math.exp(-30 * dt))
       }
     }
 
-    motion.strength = MathUtils.damp(motion.strength, hitStrength, 8, dt)
-    const relaxation = 1 - Math.exp(-10 * dt)
+    const strength = MathUtils.damp(motion.hover.w, hitStrength, 8, dt)
+    motion.hover.set(center.x, center.y, center.z, strength)
+    const moved = !motion.tracking || !motion.lastPointer.equals(position)
+    motion.lastPointer.copy(position)
+    motion.tracking = active
+    const amplitude = 0.01 * (1 - Math.exp(-motion.time * 2))
+    const ripple = 0.01
 
     for (let index = 0; index < rest.length; index += 3) {
       const x = rest[index]
       const y = rest[index + 1]
       const z = rest[index + 2]
-      const dx = x - center.x
-      const dy = y - center.y
-      const dz = z - center.z
-      const radialDistance = (dx * dx + dy * dy + dz * dz) / (influenceRadius * influenceRadius)
-      const influence = motion.strength * Math.max(0, 1 - radialDistance) ** 2
-      const nextX = x + 0.016 * Math.sin(time * 1.15 + z * 2.45 + y) + influence * dx * 0.78
-      const nextY = y + 0.019 * Math.sin(time * 1.02 + x * 2.1 + z * 1.5) + influence * (dy * 0.78 + 0.09)
-      const nextZ = z + 0.015 * Math.sin(time * 0.93 + y * 1.9 + x) + influence * (dz * 0.78 + 0.10)
-
-      animated[index] += (nextX - animated[index]) * relaxation
-      animated[index + 1] += (nextY - animated[index + 1]) * relaxation
-      animated[index + 2] += (nextZ - animated[index + 2]) * relaxation
+      // Broad waves keep nearby samples in phase across each fold.
+      animated[index] = x + amplitude * 0.016 * Math.sin(time * 1.15 + ripple * (z * 0.55 + y * 0.2))
+      animated[index + 1] = y + amplitude * 0.019 * Math.sin(time * 1.02 + ripple * (x * 0.45 + z * 0.3))
+      animated[index + 2] = z + amplitude * 0.015 * Math.sin(time * 0.93 + ripple * (y * 0.4 + x * 0.2))
     }
 
     vertices.needsUpdate = true
+    mesh.pyramids.update(raycaster.ray, target, hitStrength > 0, moved, dt)
   })
 
   return (
     <group ref={group}>
-      {/* Write only depth so the front cortex hides the network behind it. */}
+      {/* Only the network writes color. The cortex hides rear samples. */}
       <mesh geometry={mesh.surface} frustumCulled={false}>
         <meshBasicMaterial colorWrite={false} polygonOffset polygonOffsetFactor={1} polygonOffsetUnits={2} />
       </mesh>
       {/* Both draw calls share the animated vertices. The index connects neighbors. */}
       <lineSegments frustumCulled={false} renderOrder={1}>
         <primitive object={mesh.connections} attach="geometry" />
-        <lineBasicMaterial
-          color="#ede2cf"
-          vertexColors
+        <shaderMaterial
+          uniforms={uniforms}
+          vertexShader={networkVertex}
+          fragmentShader={networkFragment}
           transparent
-          opacity={0.23}
           depthWrite={false}
           toneMapped={false}
         />
       </lineSegments>
       <points frustumCulled={false} renderOrder={2}>
         <primitive object={mesh.dots} attach="geometry" />
-        <pointsMaterial
-          color="#fff4e3"
-          vertexColors
-          size={0.044}
-          alphaMap={mesh.pointTexture}
-          alphaTest={0.1}
+        <shaderMaterial
+          ref={pointsMaterial}
+          defines={nodeDefines}
+          uniforms={pointUniforms}
+          vertexShader={networkVertex}
+          fragmentShader={networkFragment}
           transparent
-          opacity={0.96}
           depthWrite={false}
           toneMapped={false}
         />
       </points>
+      {mesh.pyramids.wires.map(({ lines }) => <primitive key={lines.uuid} object={lines} />)}
     </group>
   )
 }
@@ -281,7 +288,8 @@ export default function BrainScene() {
   function updatePointer(event: PointerEvent<HTMLDivElement>) {
     if (event.pointerType === 'touch' && !event.isPrimary) return
 
-    const bounds = event.currentTarget.getBoundingClientRect()
+    const canvas = event.currentTarget.querySelector('canvas')
+    const bounds = (canvas ?? event.currentTarget).getBoundingClientRect()
     pointer.current.position.set(
       (event.clientX - bounds.left) / bounds.width * 2 - 1,
       1 - (event.clientY - bounds.top) / bounds.height * 2,
@@ -314,7 +322,6 @@ export default function BrainScene() {
             frameloop={reducedMotion ? 'demand' : 'always'}
             fallback={<p className={styles.fallback}>The 3D preview is unavailable in this browser.</p>}
           >
-            <fog attach="fog" args={['#09090b', 6.4, 10.1]} />
             <Suspense fallback={null}>
               <BrainModel pointer={pointer} reducedMotion={reducedMotion} />
             </Suspense>

@@ -1,4 +1,5 @@
-﻿import { FileLoader } from 'three'
+import { subdivide } from './subdivide'
+import { FileLoader } from 'three'
 import cortexUrl from './cortex.bin?url'
 
 export { cortexUrl }
@@ -16,30 +17,25 @@ export function readCortex(data: string | ArrayBuffer) {
   const header = new DataView(data)
   const count = header.getUint32(0, true)
   const indexCount = header.getUint32(4, true)
-  const positions = new Float32Array(data, 8, count * 3)
-  const faces = new Uint16Array(data, 8 + positions.byteLength, indexCount)
-  const edges: number[] = []
-  const visited = new Set<number>()
+  const base = new Float32Array(data, 8, count * 3)
+  const triangles = new Uint16Array(data, 8 + base.byteLength, indexCount)
+  const { positions, faces } = subdivide(base, triangles)
 
-  function addEdge(a: number, b: number) {
-    const low = Math.min(a, b)
-    const high = Math.max(a, b)
-    const key = low * count + high
-    if (visited.has(key)) return
-    visited.add(key)
-    // Keep a sparse, deterministic subset of actual triangle edges.
-    const bucket = (Math.imul(low + 1, 374761393) ^ Math.imul(high + 1, 668265263)) >>> 29
-    if (bucket < 3) {
-      edges.push(low, high)
+  // Deduplicate even where more than two faces meet along a fold.
+  const visited = new Set<number>()
+  const edges = new Uint32Array(faces.length)
+  let offset = 0
+  for (let i = 0; i < faces.length; i += 3) {
+    for (let j = 0; j < 3; j++) {
+      const a = faces[i + j]
+      const b = faces[i + (j + 1) % 3]
+      const key = a * (positions.length / 3) + b
+      if (a < b && !visited.has(key)) {
+        visited.add(key)
+        edges[offset++] = a
+        edges[offset++] = b
+      }
     }
   }
-
-  for (let i = 0; i < faces.length; i += 3) {
-    const [a, b, c] = [faces[i], faces[i + 1], faces[i + 2]]
-    addEdge(a, b)
-    addEdge(b, c)
-    addEdge(c, a)
-  }
-
-  return { positions, faces, edges: Uint16Array.from(edges) }
+  return { positions, faces, edges: edges.subarray(0, offset), probeCount: count }
 }
